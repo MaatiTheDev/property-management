@@ -1,0 +1,10 @@
+{
+  "name": "property-management",
+  "private": true,
+  "description": "Property Management System - runs backend and frontend together",
+  "scripts": {
+    "install:all": "npm install --prefix backend && npm install --prefix frontend",
+    "start": "node run-all.js",
+    "test": "npm test --prefix backend"
+  }
+}

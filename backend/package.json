@@ -1,0 +1,21 @@
+{
+  "name": "property-management-backend",
+  "version": "1.0.0",
+  "description": "Property Management System - REST API",
+  "main": "src/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/index.js",
+    "dev": "node --no-warnings=ExperimentalWarning --watch src/index.js",
+    "seed": "node --no-warnings=ExperimentalWarning src/seed.js --reset",
+    "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
