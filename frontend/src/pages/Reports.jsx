@@ -29,7 +29,7 @@ export default function Reports() {
 
   function exportCsv() {
     if (!data) return;
-    const lines = [['Month', 'Expected rent'], ...data.monthly.map((m) => [m.month, m.rent])];
+    const lines = [['Month', 'Expected rent', 'Invoiced', 'Collected'], ...data.monthly.map((m) => [m.month, m.rent, m.invoiced, m.collected])];
     const blob = new Blob([lines.map((l) => l.join(',')).join('\n')], { type: 'text/csv' });
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `rent_${data.from}_${data.to}.csv` });
     a.click();
@@ -57,18 +57,22 @@ export default function Reports() {
       {!data ? <Loading /> : (
         <>
           <StatGrid>
-            <StatCard color="purple" icon="money" label="Expected Rent (period)" value={money(data.total_rent)} />
-            <StatCard color="blue" icon="reports" label="Average per Month" value={money(data.monthly.length ? data.total_rent / data.monthly.length : 0)} />
+            <StatCard color="purple" icon="invoices" label="Invoiced (period)" value={money(data.total_invoiced)} />
+            <StatCard color="blue" icon="money" label={`Collected (${data.total_invoiced ? Math.round((data.total_collected / data.total_invoiced) * 100) : 0}% of invoiced)`} value={money(data.total_collected)} />
             <StatCard color="orange" icon="properties" label="Occupancy Now" value={`${totalUnits ? Math.round((rentedUnits / totalUnits) * 100) : 0}%`} />
             <StatCard color="green" icon="deals" label="Tenancies Started" value={formatNumber(data.leases_started)} />
           </StatGrid>
 
           <section className="panel mb-5">
             <div className="mb-3.5 flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="text-lg font-bold">Monthly Rent</h2>
-              <p className="text-xs text-slate-500">Based on active and ended tenancies; not payments received.{data.months_capped && ' Limited to 60 months.'}</p>
+              <h2 className="text-lg font-bold">Expected, Invoiced and Collected</h2>
+              <p className="text-xs text-slate-500">Expected is based on tenancies in force; collected is payments recorded.{data.months_capped && ' Limited to 60 months.'}</p>
             </div>
-            <GroupedBarChart rows={data.monthly} format={money} series={[{ key: 'rent', label: 'Rent', color: '#3b82f6' }]} />
+            <GroupedBarChart rows={data.monthly} format={money} series={[
+              { key: 'rent', label: 'Expected', color: '#cbd5e1' },
+              { key: 'invoiced', label: 'Invoiced', color: '#3b82f6' },
+              { key: 'collected', label: 'Collected', color: '#22c55e' },
+            ]} />
           </section>
 
           <div className="grid gap-5 xl:grid-cols-3">

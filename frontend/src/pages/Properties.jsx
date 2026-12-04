@@ -14,8 +14,14 @@ export default function Properties() {
   const [params, setParams] = useSearchParams();
   // "?new=1" (from the dashboard button) opens the add form once, then is removed from the URL.
   const [openAdd] = useState(() => params.has('new'));
-  useEffect(() => { if (params.has('new')) setParams({}, { replace: true }); }, [params, setParams]);
+  useEffect(() => {
+    if (params.has('new')) setParams((p) => { p.delete('new'); return p; }, { replace: true });
+  }, [params, setParams]);
+  // "?building_id=3" (from Buildings > View units) pre-filters the list.
+  const [initialFilters] = useState(() => (params.get('building_id') ? { building_id: params.get('building_id') } : undefined));
   const [photoFor, setPhotoFor] = useState(null); // { property, reload }
+  const [buildings, setBuildings] = useState([]);
+  useEffect(() => { api('/buildings').then(setBuildings).catch(() => {}); }, []);
 
   const cfg = useMemo(() => ({
     title: 'Properties', singular: 'Property', addLabel: 'Add Property', resource: 'properties',
@@ -23,11 +29,14 @@ export default function Properties() {
     filters: [
       { name: 'status', label: 'statuses', options: PROPERTY_STATUSES },
       { name: 'type', label: 'categories', options: PROPERTY_TYPES },
+      { name: 'building_id', label: 'buildings', options: buildings.map((b) => [String(b.id), b.name]) },
     ],
     columns: [
       { label: 'Photo', render: (r) => <PropertyImage photo={r.photo} type={r.type} className="h-10 w-14 rounded-md" /> },
       { label: 'ID', key: 'code' },
-      { label: 'Title', key: 'title' },
+      { label: 'Property / Unit', render: (r) => (r.building_name
+        ? <><div className="font-semibold">{r.building_name} &middot; {r.unit_number}</div><div className="text-xs text-slate-500">{r.title}</div></>
+        : r.title) },
       { label: 'Category', key: 'type' },
       { label: 'Location', key: 'location' },
       { label: 'Rent / month', num: true, render: (r) => money(r.rent) },
@@ -36,9 +45,12 @@ export default function Properties() {
     ],
     rowActions: [{ label: 'Photo', onClick: (property, reload) => setPhotoFor({ property, reload }) }],
     form: async () => [
-      { name: 'title', label: 'Title', required: true, full: true },
+      { name: 'building_id', label: 'Building (leave blank for a standalone property)', type: 'select',
+        options: buildings.map((b) => [b.id, b.name]) },
+      { name: 'unit_number', label: 'Unit number (e.g. A4)' },
+      { name: 'title', label: 'Title (auto-filled for units if left blank)', full: true },
       { name: 'type', label: 'Category', type: 'select', options: opts(PROPERTY_TYPES), required: true },
-      { name: 'location', label: 'Location', required: true },
+      { name: 'location', label: "Location (blank = building's location)" },
       { name: 'rent', label: `Monthly rent (${settings.currency})`, type: 'number', required: true },
       { name: 'deposit', label: `Deposit (${settings.currency})`, type: 'number' },
       { name: 'bathrooms', label: 'Bathrooms', type: 'number', step: 1 },
@@ -46,11 +58,11 @@ export default function Properties() {
       { name: 'status', label: 'Status', type: 'select', options: opts(PROPERTY_STATUSES), required: true, default: 'Available' },
       { name: 'description', label: 'Description', type: 'textarea' },
     ],
-  }), [money, settings.currency]);
+  }), [money, settings.currency, buildings]);
 
   return (
     <>
-      <ResourcePage cfg={cfg} openAdd={openAdd} />
+      <ResourcePage cfg={cfg} openAdd={openAdd} initialFilters={initialFilters} />
       <PhotoModal target={photoFor} onClose={() => setPhotoFor(null)} />
     </>
   );

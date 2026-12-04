@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { api } from '../lib/api';
-import { formatDate, today } from '../lib/format';
+import { formatDate, today, unitLabel } from '../lib/format';
 import { LEASE_STATUSES, opts } from '../lib/constants';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -20,7 +20,7 @@ export default function Rentals() {
     filters: [{ name: 'status', label: 'statuses', options: LEASE_STATUSES }],
     columns: [
       { label: 'ID', key: 'code' },
-      { label: 'Property', render: (r) => <>{r.property_title}<div className="text-xs text-slate-500">{r.property_type}</div></> },
+      { label: 'Property / Unit', render: (r) => <>{unitLabel(r)}<div className="text-xs text-slate-500">{r.property_type}</div></> },
       { label: 'Tenant', render: (r) => <>{r.customer_name}<div className="text-xs text-slate-500">{r.customer_phone}</div></> },
       { label: 'Rent / month', num: true, render: (r) => money(r.monthly_rent) },
       { label: 'Start', render: (r) => formatDate(r.start_date) },
@@ -42,7 +42,7 @@ export default function Rentals() {
       const [properties, customers] = await Promise.all([api('/properties'), api('/customers')]);
       return [
         { name: 'property_id', label: 'Property', type: 'select', required: true, full: true,
-          options: properties.map((p) => [p.id, `${p.code} - ${p.title} - ${p.type} (${p.status}, ${money(p.rent)}/mo)`]) },
+          options: properties.map((p) => [p.id, `${p.building_name ? `${p.building_name} ${p.unit_number}` : p.title} - ${p.type} (${p.status}, ${money(p.rent)}/mo)`]) },
         { name: 'customer_id', label: 'Tenant', type: 'select', required: true, full: true,
           options: customers.filter((c) => c.type !== 'Landlord').map((c) => [c.id, `${c.code} - ${c.name}${c.phone ? ` (${c.phone})` : ''}`]) },
         { name: 'monthly_rent', label: `Monthly rent (${settings.currency})`, type: 'number', required: true },

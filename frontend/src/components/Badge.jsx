@@ -6,6 +6,8 @@ const MAP = {
   Available: 'green', Reserved: 'purple', Rented: 'yellow',
   New: 'blue', Contacted: 'yellow', Qualified: 'purple', Converted: 'green', Lost: 'gray',
   Pending: 'yellow', Active: 'green', Ended: 'gray', Cancelled: 'red',
+  Paid: 'green', 'Partially Paid': 'yellow', Unpaid: 'blue', Overdue: 'red',
+  Sent: 'green', Logged: 'gray', Failed: 'red',
   admin: 'blue', agent: 'gray',
 };
 

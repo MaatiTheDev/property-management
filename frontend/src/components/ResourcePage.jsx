@@ -6,16 +6,18 @@ import PageTitle, { ErrorText, Loading } from './PageTitle';
 
 /**
  * Generic list + add/edit/delete page.
- * cfg: { title, singular, addLabel, resource, nameOf, filters, columns, form: async () => fields, rowActions }
+ * cfg: { title, singular, addLabel, resource, nameOf, filters, columns, form: async (row) => fields, rowActions,
+ *        description, readOnly, canDelete?(row), headerActions?(reload) }
+ * filters: [{ name, label, options: ['A', 'B'] or [['value', 'Label'], ...] }]
  * rowActions: [{ label, show?(row), onClick(row, reload) }]
  */
-export default function ResourcePage({ cfg, openAdd = false }) {
+export default function ResourcePage({ cfg, openAdd = false, initialFilters }) {
   const toast = useToast();
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
-  const [filters, setFilters] = useState({});
+  const [filters, setFilters] = useState(() => initialFilters || {});
   const [editing, setEditing] = useState(null); // { row, fields }
   const [deleting, setDeleting] = useState(null);
 
@@ -39,7 +41,7 @@ export default function ResourcePage({ cfg, openAdd = false }) {
 
   const openForm = useCallback(async (row) => {
     try {
-      setEditing({ row, fields: await cfg.form() });
+      setEditing({ row, fields: await cfg.form(row) });
     } catch (e) {
       toast(e.message, true);
     }
@@ -71,7 +73,10 @@ export default function ResourcePage({ cfg, openAdd = false }) {
   return (
     <>
       <PageTitle title={cfg.title}>
-        <button className="btn btn-primary" onClick={() => openForm(null)}>+ {cfg.addLabel}</button>
+        <div className="flex flex-wrap gap-2">
+          {cfg.headerActions?.(load)}
+          {!cfg.readOnly && cfg.addLabel && <button className="btn btn-primary" onClick={() => openForm(null)}>+ {cfg.addLabel}</button>}
+        </div>
       </PageTitle>
       {cfg.description && <p className="-mt-2 mb-4 text-sm text-slate-500">{cfg.description}</p>}
 
@@ -83,7 +88,9 @@ export default function ResourcePage({ cfg, openAdd = false }) {
             <select key={f.name} aria-label={f.label} className="input w-auto" value={filters[f.name] || ''}
               onChange={(e) => setFilters((s) => ({ ...s, [f.name]: e.target.value }))}>
               <option value="">All {f.label}</option>
-              {f.options.map((o) => <option key={o}>{o}</option>)}
+              {f.options.map((o) => (Array.isArray(o)
+                ? <option key={o[0]} value={o[0]}>{o[1]}</option>
+                : <option key={o}>{o}</option>))}
             </select>
           ))}
         </div>
@@ -96,7 +103,7 @@ export default function ResourcePage({ cfg, openAdd = false }) {
                 <thead>
                   <tr>
                     {cfg.columns.map((c) => <th key={c.label} className={`th ${c.num ? 'text-right' : ''}`}>{c.label}</th>)}
-                    <th className="th"><span className="sr-only">Actions</span></th>
+                    {(!cfg.readOnly || cfg.rowActions) && <th className="th"><span className="sr-only">Actions</span></th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -107,15 +114,17 @@ export default function ResourcePage({ cfg, openAdd = false }) {
                           {c.render ? c.render(r) : r[c.key]}
                         </td>
                       ))}
-                      <td className="td whitespace-nowrap text-right">
+                      {(!cfg.readOnly || cfg.rowActions) && <td className="td whitespace-nowrap text-right">
                         <div className="inline-flex gap-1.5">
                           {(cfg.rowActions || []).filter((a) => !a.show || a.show(r)).map((a) => (
                             <button key={a.label} className="btn btn-ghost btn-sm" onClick={() => a.onClick(r, load)}>{a.label}</button>
                           ))}
-                          <button className="btn btn-ghost btn-sm" onClick={() => openForm(r)}>Edit</button>
-                          <button className="btn btn-danger btn-sm" onClick={() => setDeleting(r)}>Delete</button>
+                          {!cfg.readOnly && <button className="btn btn-ghost btn-sm" onClick={() => openForm(r)}>Edit</button>}
+                          {!cfg.readOnly && (!cfg.canDelete || cfg.canDelete(r)) && (
+                            <button className="btn btn-danger btn-sm" onClick={() => setDeleting(r)}>Delete</button>
+                          )}
                         </div>
-                      </td>
+                      </td>}
                     </tr>
                   ))}
                 </tbody>

@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'property.db');
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const PROPERTY_TYPES = ['Bedsitter', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office', 'Mansion'];
 const PROPERTY_STATUSES = ['Available', 'Reserved', 'Rented'];
@@ -12,6 +12,8 @@ const CUSTOMER_TYPES = ['Tenant', 'Prospect', 'Landlord'];
 const LEAD_SOURCES = ['Website', 'Referral', 'Walk-in', 'Social Media', 'Phone', 'Other'];
 const LEAD_STATUSES = ['New', 'Contacted', 'Qualified', 'Converted', 'Lost'];
 const LEASE_STATUSES = ['Pending', 'Active', 'Ended', 'Cancelled'];
+const INVOICE_KINDS = ['Rent', 'Water', 'Electricity', 'Service Charge', 'Repair', 'Other'];
+const PAYMENT_METHODS = ['M-Pesa', 'Cash', 'Bank', 'Cheque', 'Other'];
 
 const list = (arr) => arr.map((v) => `'${v}'`).join(',');
 
@@ -36,7 +38,7 @@ function backupOldSchema(file) {
   const version = db.prepare('PRAGMA user_version').get().user_version;
   const hasTables = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='properties'").get();
   db.close();
-  if (version >= SCHEMA_VERSION || !hasTables) return;
+  if (version >= 2 || !hasTables) return; // v2+ is upgraded in place by migrate()
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   for (const suffix of ['', '-wal', '-shm']) {
     if (fs.existsSync(file + suffix)) fs.renameSync(file + suffix, `${file}.v${version || 1}-backup-${stamp}${suffix}`);
@@ -61,8 +63,18 @@ function migrate(db) {
       expires_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS buildings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      location TEXT NOT NULL,
+      description TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS properties (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      building_id INTEGER REFERENCES buildings(id) ON DELETE RESTRICT,
+      unit_number TEXT,
       title TEXT NOT NULL,
       type TEXT NOT NULL CHECK (type IN (${list(PROPERTY_TYPES)})),
       location TEXT NOT NULL,
@@ -114,6 +126,42 @@ function migrate(db) {
       CHECK (end_date IS NULL OR end_date >= start_date)
     );
 
+    CREATE TABLE IF NOT EXISTS invoices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lease_id INTEGER NOT NULL REFERENCES leases(id) ON DELETE RESTRICT,
+      kind TEXT NOT NULL DEFAULT 'Rent' CHECK (kind IN (${list(INVOICE_KINDS)})),
+      period TEXT NOT NULL CHECK (period GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]'),
+      description TEXT,
+      amount REAL NOT NULL CHECK (amount >= 0),
+      due_date TEXT NOT NULL,
+      notes TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_id INTEGER NOT NULL REFERENCES invoices(id) ON DELETE RESTRICT,
+      amount REAL NOT NULL CHECK (amount > 0),
+      paid_on TEXT NOT NULL,
+      method TEXT NOT NULL CHECK (method IN (${list(PAYMENT_METHODS)})),
+      reference TEXT,
+      notes TEXT,
+      recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS sms_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+      kind TEXT NOT NULL,
+      to_phone TEXT NOT NULL,
+      message TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('Sent','Failed','Logged')),
+      detail TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -122,10 +170,31 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_leases_property ON leases(property_id);
     CREATE INDEX IF NOT EXISTS idx_leases_customer ON leases(customer_id);
     CREATE INDEX IF NOT EXISTS idx_leads_property ON leads(property_id);
+    CREATE INDEX IF NOT EXISTS idx_invoices_lease ON invoices(lease_id);
+    CREATE INDEX IF NOT EXISTS idx_invoices_due ON invoices(due_date);
+    CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id);
+    CREATE INDEX IF NOT EXISTS idx_sms_invoice ON sms_messages(invoice_id, kind);
+    -- one rent invoice per tenancy per month; other charges are unlimited
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_invoices_rent_period ON invoices(lease_id, period) WHERE kind = 'Rent';
   `);
+
+  // v2 -> v3: properties gain a building and unit number.
+  const cols = db.prepare('PRAGMA table_info(properties)').all().map((c) => c.name);
+  if (!cols.includes('building_id')) db.exec('ALTER TABLE properties ADD COLUMN building_id INTEGER REFERENCES buildings(id) ON DELETE RESTRICT');
+  if (!cols.includes('unit_number')) db.exec('ALTER TABLE properties ADD COLUMN unit_number TEXT');
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_properties_building ON properties(building_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_properties_unit ON properties(building_id, unit_number COLLATE NOCASE)
+      WHERE building_id IS NOT NULL AND unit_number IS NOT NULL;`);
   db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 
-  const defaults = { company_name: 'Real Estate Management System', currency: 'KES' };
+  const defaults = {
+    company_name: 'Real Estate Management System',
+    currency: 'KES',
+    rent_due_day: '5', // rent is due on this day of each month
+    auto_invoice: 'on', // create each month's rent invoices automatically
+    auto_reminders: 'off', // send SMS reminders automatically
+    reminder_days_before: '3',
+  };
   const ins = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of Object.entries(defaults)) ins.run(k, v);
 }
@@ -160,4 +229,5 @@ function tx(db, fn) {
 module.exports = {
   open, hashPassword, verifyPassword, tx, DB_PATH,
   PROPERTY_TYPES, PROPERTY_STATUSES, CUSTOMER_TYPES, LEAD_SOURCES, LEAD_STATUSES, LEASE_STATUSES,
+  INVOICE_KINDS, PAYMENT_METHODS,
 };

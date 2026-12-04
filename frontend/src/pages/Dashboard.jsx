@@ -22,10 +22,10 @@ export default function Dashboard() {
   return (
     <>
       <StatGrid>
-        <StatCard color="blue" icon="properties" label="Total Properties" value={formatNumber(d.totals.properties)} />
-        <StatCard color="green" icon="customers" label="Active Tenants" value={formatNumber(d.totals.tenants)} />
-        <StatCard color="orange" icon="deals" label="Occupancy" value={`${d.totals.occupancy}% (${d.totals.rented}/${d.totals.properties})`} />
-        <StatCard color="purple" icon="money" label="Monthly Rent Income" value={money(d.totals.monthly_income)} />
+        <StatCard color="blue" icon="properties" label={`Occupancy (${d.totals.rented}/${d.totals.properties} units)`} value={`${d.totals.occupancy}%`} />
+        <StatCard color="purple" icon="money" label="Monthly Rent (active)" value={money(d.totals.monthly_income)} />
+        <StatCard color="green" icon="invoices" label={`Collected this month of ${money(d.totals.invoiced_this_month)}`} value={money(d.totals.collected_this_month)} />
+        <StatCard color="orange" icon="arrears" label={`Arrears (${d.totals.tenants_in_arrears} tenant${d.totals.tenants_in_arrears === 1 ? '' : 's'})`} value={money(d.totals.arrears)} />
       </StatGrid>
 
       <div className="mb-5 grid gap-5 xl:grid-cols-[1.3fr_1fr]">
@@ -40,6 +40,7 @@ export default function Dashboard() {
         </section>
       </div>
 
+      <div className="grid gap-5 xl:grid-cols-[1.3fr_1fr]">
       <section className="panel">
         <div className="mb-3.5 flex items-center justify-between gap-3">
           <h2 className="text-lg font-bold">Recent Properties</h2>
@@ -49,14 +50,13 @@ export default function Dashboard() {
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-sm">
               <thead><tr>
-                <th className="th">ID</th><th className="th">Title</th><th className="th">Type</th>
-                <th className="th">Location</th><th className="th text-right">Rent / month</th><th className="th">Status</th>
+                <th className="th">ID</th><th className="th">Property / Unit</th><th className="th">Type</th>
+                <th className="th text-right">Rent / month</th><th className="th">Status</th>
               </tr></thead>
               <tbody>
                 {d.recent_properties.map((p) => (
                   <tr key={p.id} className="hover:bg-slate-50">
                     <td className="td">{p.code}</td><td className="td">{p.title}</td><td className="td">{p.type}</td>
-                    <td className="td">{p.location}</td>
                     <td className="td whitespace-nowrap text-right tabular-nums">{money(p.rent)}</td>
                     <td className="td"><Badge value={p.status} /></td>
                   </tr>
@@ -66,6 +66,27 @@ export default function Dashboard() {
           </div>
         ) : <p className="py-7 text-center text-slate-500">No properties yet</p>}
       </section>
+
+      <section className="panel">
+        <div className="mb-3.5 flex items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">Top Arrears</h2>
+          <Link to="/admin/arrears" className="btn btn-ghost btn-sm">View all</Link>
+        </div>
+        {d.top_arrears.length ? (
+          <ul className="divide-y divide-slate-100">
+            {d.top_arrears.map((t) => (
+              <li key={t.customer_id} className="flex items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="truncate font-semibold">{t.customer_name}</div>
+                  <div className="truncate text-xs text-slate-500">{t.units} &middot; {t.days_overdue} days overdue</div>
+                </div>
+                <span className="whitespace-nowrap font-semibold tabular-nums text-red-600">{money(t.total)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="py-7 text-center text-slate-500">No overdue rent. Everyone is up to date.</p>}
+      </section>
+      </div>
     </>
   );
 }

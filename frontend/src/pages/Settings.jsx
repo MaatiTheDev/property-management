@@ -74,6 +74,7 @@ export default function Settings() {
           </form>
         </section>
       </div>
+      <Billing isAdmin={isAdmin} />
       {isAdmin && <Users currentUserId={user.id} />}
     </>
   );
@@ -130,6 +131,64 @@ function Users({ currentUserId }) {
         onSubmit={async (v) => { await api('/users', { method: 'POST', body: v }); toast('User added'); load(); }} />
       <ConfirmModal open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => remove(deleting)}
         message={deleting && `Delete user "${deleting.name}"?`} />
+    </section>
+  );
+}
+
+function Billing({ isAdmin }) {
+  const { settings, setSettings } = useAuth();
+  const toast = useToast();
+
+  async function save(e) {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    try {
+      setSettings(await api('/settings', {
+        method: 'PUT',
+        body: {
+          rent_due_day: fd.get('rent_due_day'),
+          auto_invoice: fd.get('auto_invoice'),
+          auto_reminders: fd.get('auto_reminders'),
+          reminder_days_before: fd.get('reminder_days_before'),
+        },
+      }));
+      toast('Billing settings saved');
+    } catch (err) { toast(err.message, true); }
+  }
+
+  return (
+    <section className="panel mb-5">
+      <h2 className="mb-1 text-lg font-bold">Billing &amp; SMS Reminders</h2>
+      <p className="mb-4 text-sm">
+        SMS:{' '}
+        {settings.sms_configured
+          ? <span className="font-semibold text-green-700">Connected to Africa&apos;s Talking</span>
+          : <span className="font-semibold text-amber-700">Not set up - reminders are recorded in Messages but not sent.</span>}
+      </p>
+      <form onSubmit={save} className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+        <label className={labelCls}>Rent due on day
+          <input name="rent_due_day" type="number" min={1} max={28} required className="input" defaultValue={settings.rent_due_day} disabled={!isAdmin} />
+        </label>
+        <label className={labelCls}>Create rent invoices automatically
+          <select name="auto_invoice" className="input" defaultValue={settings.auto_invoice} disabled={!isAdmin}>
+            <option value="on">On - on the 1st of each month</option><option value="off">Off - I will generate them</option>
+          </select>
+        </label>
+        <label className={labelCls}>Send SMS reminders automatically
+          <select name="auto_reminders" className="input" defaultValue={settings.auto_reminders} disabled={!isAdmin}>
+            <option value="off">Off</option><option value="on">On</option>
+          </select>
+        </label>
+        <label className={labelCls}>Remind tenants this many days before due
+          <input name="reminder_days_before" type="number" min={0} max={14} required className="input" defaultValue={settings.reminder_days_before} disabled={!isAdmin} />
+        </label>
+        <p className="text-xs text-slate-500 sm:col-span-2 xl:col-span-4">
+          With automatic reminders on, each tenant gets one &quot;rent due soon&quot; SMS before the due date, and tenants with overdue balances get a reminder at most once a week.
+        </p>
+        <div className="sm:col-span-2 xl:col-span-4">
+          {isAdmin ? <button className="btn btn-primary">Save billing settings</button> : <p className="text-sm text-slate-500">Only admins can change these.</p>}
+        </div>
+      </form>
     </section>
   );
 }

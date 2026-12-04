@@ -8,6 +8,10 @@ import Properties from './pages/Properties';
 import Customers from './pages/Customers';
 import Leads from './pages/Leads';
 import Rentals from './pages/Rentals';
+import Buildings from './pages/Buildings';
+import Invoices from './pages/Invoices';
+import Arrears from './pages/Arrears';
+import Messages from './pages/Messages';
 import Reports from './pages/Reports';
 import Settings from './pages/Settings';
 
@@ -30,10 +34,14 @@ export default function App() {
       <Route path="login" element={<LoginRoute />} />
       <Route path="admin" element={<RequireAuth><Layout /></RequireAuth>}>
         <Route index element={<Dashboard />} />
+        <Route path="buildings" element={<Buildings />} />
         <Route path="properties" element={<Properties />} />
         <Route path="customers" element={<Customers />} />
         <Route path="leads" element={<Leads />} />
         <Route path="rentals" element={<Rentals />} />
+        <Route path="invoices" element={<Invoices />} />
+        <Route path="arrears" element={<Arrears />} />
+        <Route path="messages" element={<Messages />} />
         <Route path="reports" element={<Reports />} />
         <Route path="settings" element={<Settings />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />

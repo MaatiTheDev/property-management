@@ -5,10 +5,14 @@ import Icon from './Icon';
 
 const NAV = [
   ['/admin', 'dashboard', 'Dashboard'],
+  ['/admin/buildings', 'buildings', 'Buildings'],
   ['/admin/properties', 'properties', 'Properties'],
   ['/admin/customers', 'customers', 'Tenants'],
   ['/admin/leads', 'leads', 'Leads'],
   ['/admin/rentals', 'deals', 'Rentals'],
+  ['/admin/invoices', 'invoices', 'Invoices'],
+  ['/admin/arrears', 'arrears', 'Arrears'],
+  ['/admin/messages', 'messages', 'Messages'],
   ['/admin/reports', 'reports', 'Reports'],
   ['/admin/settings', 'settings', 'Settings'],
 ];
@@ -64,14 +68,14 @@ export default function Layout() {
       {menuOpen && <div className="fixed inset-0 z-40 bg-slate-900/40 md:hidden" onClick={() => setMenuOpen(false)} />}
       <aside className={`fixed inset-y-0 left-0 z-50 flex w-60 flex-col overflow-hidden bg-gradient-to-b from-navy-900 to-navy-800 transition-transform
         md:sticky md:top-0 md:h-screen md:w-auto md:translate-x-0 ${menuOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'}`}>
-        <div className="px-3 pb-6 pt-5"><Brand /></div>
-        <nav className="flex flex-col gap-1 px-3">
+        <div className="px-3 pb-4 pt-4"><Brand /></div>
+        <nav className="flex flex-col gap-0.5 overflow-y-auto px-3 pb-4">
           <a href="/" target="_blank" rel="noopener" className="mb-2 flex items-center gap-3 rounded-lg border border-white/15 px-3.5 py-2 text-sm text-slate-300 hover:bg-white/10">
             <Icon name="home" className="h-4 w-4" />View public website
           </a>
           {NAV.map(([to, icon, label]) => (
             <NavLink key={to} to={to} end={to === '/admin'}
-              className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-[15px] ${isActive
+              className={({ isActive }) => `flex items-center gap-3 rounded-lg px-3.5 py-2 text-[15px] ${isActive
                 ? 'bg-blue-600 font-semibold text-white' : 'text-slate-200 hover:bg-white/10'}`}>
               <Icon name={icon} />{label}
             </NavLink>

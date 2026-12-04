@@ -5,7 +5,9 @@ const express = require('express');
 const {
   hashPassword, verifyPassword, tx,
   PROPERTY_TYPES, PROPERTY_STATUSES, CUSTOMER_TYPES, LEAD_SOURCES, LEAD_STATUSES, LEASE_STATUSES,
+  INVOICE_KINDS, PAYMENT_METHODS,
 } = require('./db');
+const billing = require('./billing');
 
 const SESSION_DAYS = 7;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -22,14 +24,37 @@ class HttpError extends Error {
  * kind: text | email | number | int | enum | date | ref
  */
 const RESOURCES = {
+  buildings: {
+    table: 'buildings',
+    search: ['name', 'location'],
+    filters: [],
+    fields: {
+      name: { kind: 'text', required: true },
+      location: { kind: 'text', required: true },
+      description: { kind: 'text' },
+    },
+    // Unit counts, occupancy, rent roll and overdue balance per building.
+    select: (today) => `SELECT b.*, printf('B%03d', b.id) AS code,
+        (SELECT COUNT(*) FROM properties p WHERE p.building_id = b.id) AS units,
+        (SELECT COUNT(*) FROM properties p WHERE p.building_id = b.id AND p.status = 'Rented') AS occupied,
+        (SELECT COUNT(*) FROM properties p WHERE p.building_id = b.id AND p.status = 'Available') AS vacant,
+        (SELECT COALESCE(SUM(l.monthly_rent), 0) FROM leases l JOIN properties p ON p.id = l.property_id
+           WHERE p.building_id = b.id AND l.status = 'Active') AS rent_roll,
+        (SELECT COALESCE(SUM(inv.balance), 0) FROM (${billing.invoiceSelect(today)}) inv
+           WHERE inv.building_id = b.id AND inv.status = 'Overdue') AS arrears
+      FROM buildings b`,
+    alias: 'b',
+  },
   properties: {
     table: 'properties',
-    search: ['title', 'location', 'type'],
-    filters: ['status', 'type'],
+    search: ['title', 'location', 'type', 'unit_number', 'b.name'],
+    filters: ['status', 'type', 'building_id'],
     fields: {
-      title: { kind: 'text', required: true },
+      building_id: { kind: 'ref', table: 'buildings' },
+      unit_number: { kind: 'text' },
+      title: { kind: 'text' },
       type: { kind: 'enum', values: PROPERTY_TYPES, required: true },
-      location: { kind: 'text', required: true },
+      location: { kind: 'text' }, // defaults to the building's location
       rent: { kind: 'number', required: true, min: 0 },
       deposit: { kind: 'number', min: 0 },
       bathrooms: { kind: 'int', min: 0 },
@@ -37,7 +62,8 @@ const RESOURCES = {
       status: { kind: 'enum', values: PROPERTY_STATUSES },
       description: { kind: 'text' },
     },
-    select: `SELECT p.*, printf('P%03d', p.id) AS code FROM properties p`,
+    select: `SELECT p.*, printf('P%03d', p.id) AS code, b.name AS building_name
+             FROM properties p LEFT JOIN buildings b ON b.id = p.building_id`,
     alias: 'p',
   },
   customers: {
@@ -90,9 +116,11 @@ const RESOURCES = {
       notes: { kind: 'text' },
     },
     select: `SELECT r.*, printf('R%03d', r.id) AS code, p.title AS property_title, p.type AS property_type,
-               p.location AS property_location, c.name AS customer_name, c.phone AS customer_phone
+               p.location AS property_location, p.unit_number, b.name AS building_name,
+               c.name AS customer_name, c.phone AS customer_phone
              FROM leases r
              JOIN properties p ON p.id = r.property_id
+             LEFT JOIN buildings b ON b.id = p.building_id
              JOIN customers c ON c.id = r.customer_id`,
     alias: 'r',
   },
@@ -165,10 +193,37 @@ function assertPropertyFree(db, propertyId, status, excludeLeaseId = 0) {
   if (clash) throw new HttpError(409, `This property already has a ${clash.status.toLowerCase()} rental (${clash.code}). End or cancel it first.`);
 }
 
-function crudRouter(db, key, { uploadDir }) {
+/** Fill in a unit's title and location from its building when they are left blank. */
+function applyUnitDefaults(db, data, existing = {}) {
+  const merged = { ...existing, ...data };
+  if (merged.building_id) {
+    const b = db.prepare('SELECT name, location FROM buildings WHERE id = ?').get(merged.building_id);
+    if (!merged.title && merged.unit_number) data.title = `${b.name} ${merged.unit_number}`;
+    if (!merged.location) data.location = b.location;
+  }
+  if (!({ ...existing, ...data }).title) throw new HttpError(400, 'title is required (or choose a building and unit number)');
+  if (!({ ...existing, ...data }).location) throw new HttpError(400, 'location is required');
+}
+
+function crudRouter(db, key, { uploadDir, clock }) {
   const def = RESOURCES[key];
   const r = express.Router();
-  const getOne = (id) => db.prepare(`${def.select} WHERE ${def.alias}.id = ?`).get(id);
+  const selectSql = () => (typeof def.select === 'function' ? def.select(clock()) : def.select);
+  const getOne = (id) => db.prepare(`${selectSql()} WHERE ${def.alias}.id = ?`).get(id);
+  // Invoice a tenancy for the current month as soon as it becomes active (if automatic invoicing is on).
+  const invoiceNow = (leaseId) => {
+    const lease = db.prepare('SELECT status FROM leases WHERE id = ?').get(leaseId);
+    const auto = db.prepare("SELECT value FROM settings WHERE key = 'auto_invoice'").get()?.value !== 'off';
+    if (auto && lease?.status === 'Active') billing.generateRentInvoices(db, clock().slice(0, 7), { leaseId });
+  };
+  // When a tenancy ends (or is cancelled), drop unpaid rent invoices for months after the move-out.
+  const removeUnearnedInvoices = (leaseId) => {
+    const l = db.prepare('SELECT status, start_date, end_date FROM leases WHERE id = ?').get(leaseId);
+    if (!l || !['Ended', 'Cancelled'].includes(l.status)) return;
+    const after = l.status === 'Cancelled' ? '0000-00' : (l.end_date || '9999-12').slice(0, 7);
+    db.prepare(`DELETE FROM invoices WHERE lease_id = ? AND kind = 'Rent' AND period > ?
+      AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.invoice_id = invoices.id)`).run(leaseId, after);
+  };
   const qualify = (col) => (col.includes('.') ? col : `${def.alias}.${col}`);
 
   r.get('/', (req, res) => {
@@ -185,7 +240,7 @@ function crudRouter(db, key, { uploadDir }) {
       }
     }
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 500, 1), 1000);
-    const sql = `${def.select} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    const sql = `${selectSql()} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
                  ORDER BY ${def.alias}.id DESC LIMIT ${limit}`;
     res.json(db.prepare(sql).all(...params));
   });
@@ -203,12 +258,16 @@ function crudRouter(db, key, { uploadDir }) {
       if (data.end_date && data.end_date < data.start_date) throw new HttpError(400, 'end_date cannot be before start_date');
       assertPropertyFree(db, data.property_id, data.status);
     }
+    if (key === 'properties') applyUnitDefaults(db, data);
     const cols = Object.keys(data);
     const id = tx(db, () => {
       const info = db
         .prepare(`INSERT INTO ${def.table} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`)
         .run(...cols.map((c) => data[c]));
-      if (key === 'leases') syncPropertyStatus(db, data.property_id);
+      if (key === 'leases') {
+        syncPropertyStatus(db, data.property_id);
+        invoiceNow(info.lastInsertRowid);
+      }
       return info.lastInsertRowid;
     });
     res.status(201).json(getOne(id));
@@ -223,6 +282,7 @@ function crudRouter(db, key, { uploadDir }) {
       if (merged.end_date && merged.end_date < merged.start_date) throw new HttpError(400, 'end_date cannot be before start_date');
       assertPropertyFree(db, merged.property_id, merged.status, existing.id);
     }
+    if (key === 'properties') applyUnitDefaults(db, data, existing);
     const cols = Object.keys(data);
     if (cols.length) {
       tx(db, () => {
@@ -231,6 +291,8 @@ function crudRouter(db, key, { uploadDir }) {
         if (key === 'leases') {
           syncPropertyStatus(db, existing.property_id);
           if (data.property_id && data.property_id !== existing.property_id) syncPropertyStatus(db, data.property_id);
+          removeUnearnedInvoices(existing.id);
+          invoiceNow(existing.id);
         }
       });
     }
@@ -247,7 +309,10 @@ function crudRouter(db, key, { uploadDir }) {
       });
     } catch (e) {
       if (/FOREIGN KEY/i.test(e.message)) {
-        throw new HttpError(409, 'This record has rental records linked to it. Delete those first.');
+        throw new HttpError(409, {
+          buildings: 'This building still has units. Delete or move them first.',
+          leases: 'This rental has invoices. Delete its invoices first, or mark the rental as Ended instead.',
+        }[key] || 'This record has rentals linked to it. Delete those first.');
       }
       throw e;
     }
@@ -268,7 +333,7 @@ function detectImage(buf) {
 
 function removePhoto(uploadDir, name) {
   if (!/^[a-f0-9]{32}\.(jpg|png|webp)$/.test(name || '')) return;
-  fs.rm(path.join(uploadDir, name), { force: true }, () => {});
+  try { fs.rmSync(path.join(uploadDir, name), { force: true }); } catch (e) { console.error('Could not remove photo:', e.message); }
 }
 
 /** Simple fixed-window rate limiter keyed by IP: check() rejects when over the limit, hit() records an attempt. */
@@ -312,7 +377,7 @@ function leaseCoversMonth(lease, month) {
   return lease.start_date <= last && (!lease.end_date || lease.end_date >= first);
 }
 
-function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir } = {}) {
+function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir, clock = billing.todayStr, smsTransport } = {}) {
   uploadDir ??= path.join(__dirname, '..', 'uploads');
   fs.mkdirSync(uploadDir, { recursive: true });
 
@@ -504,7 +569,192 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir } = 
   });
 
   // ---------- Resources ----------
-  for (const key of Object.keys(RESOURCES)) app.use(`/api/${key}`, crudRouter(db, key, { uploadDir }));
+  // Bulk-create units in a building, e.g. A1..A20 (registered before the generic routes).
+  app.post('/api/buildings/:id/units', (req, res) => {
+    const b = db.prepare('SELECT * FROM buildings WHERE id = ?').get(req.params.id);
+    if (!b) throw new HttpError(404, 'Not found');
+    const body = req.body || {};
+    const prefix = String(body.prefix ?? '').trim();
+    const start = Number(body.start ?? 1);
+    const count = Number(body.count);
+    if (prefix.length > 10 || !/^[\w-]*$/.test(prefix)) throw new HttpError(400, 'prefix must be up to 10 letters, numbers or dashes');
+    if (!Number.isInteger(start) || start < 0) throw new HttpError(400, 'start must be a whole number');
+    if (!Number.isInteger(count) || count < 1 || count > 200) throw new HttpError(400, 'count must be between 1 and 200');
+    const unit = validate(db, {
+      fields: {
+        type: RESOURCES.properties.fields.type, rent: RESOURCES.properties.fields.rent,
+        deposit: RESOURCES.properties.fields.deposit, bathrooms: RESOURCES.properties.fields.bathrooms,
+        size_sqft: RESOURCES.properties.fields.size_sqft, description: RESOURCES.properties.fields.description,
+      },
+    }, body);
+    const exists = db.prepare('SELECT 1 FROM properties WHERE building_id = ? AND unit_number = ? COLLATE NOCASE');
+    const ins = db.prepare(`INSERT INTO properties (building_id, unit_number, title, type, location, rent, deposit, bathrooms, size_sqft, description)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const created = [];
+    const skipped = [];
+    tx(db, () => {
+      for (let n = start; n < start + count; n++) {
+        const no = `${prefix}${n}`;
+        if (exists.get(b.id, no)) { skipped.push(no); continue; }
+        ins.run(b.id, no, `${b.name} ${no}`, unit.type, b.location, unit.rent, unit.deposit ?? null,
+          unit.bathrooms ?? null, unit.size_sqft ?? null, unit.description ?? null);
+        created.push(no);
+      }
+    });
+    res.status(201).json({ created, skipped });
+  });
+
+  for (const key of Object.keys(RESOURCES)) app.use(`/api/${key}`, crudRouter(db, key, { uploadDir, clock }));
+
+  // ---------- Invoices & payments ----------
+  const invoiceById = (id) => db.prepare(`${billing.invoiceSelect(clock())} WHERE inv.id = ?`).get(id);
+
+  app.get('/api/invoices', (req, res) => {
+    const where = [];
+    const params = [];
+    if (req.query.q) {
+      where.push('(customer_name LIKE ? OR property_title LIKE ? OR building_name LIKE ? OR code LIKE ?)');
+      params.push(...Array(4).fill(`%${req.query.q}%`));
+    }
+    for (const f of ['status', 'kind', 'period', 'building_id', 'customer_id', 'lease_id']) {
+      if (req.query[f]) { where.push(`${f} = ?`); params.push(String(req.query[f])); }
+    }
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 500, 1), 1000);
+    res.json(db.prepare(`${billing.invoiceSelect(clock())} ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY due_date DESC, id DESC LIMIT ${limit}`).all(...params));
+  });
+
+  app.get('/api/invoices/:id', (req, res) => {
+    const inv = invoiceById(req.params.id);
+    if (!inv) throw new HttpError(404, 'Not found');
+    inv.payments = db.prepare(`SELECT pay.*, u.name AS recorded_by_name FROM payments pay
+      LEFT JOIN users u ON u.id = pay.recorded_by WHERE pay.invoice_id = ? ORDER BY pay.paid_on, pay.id`).all(inv.id);
+    res.json(inv);
+  });
+
+  const invoiceFields = {
+    lease_id: { kind: 'ref', table: 'leases', required: true },
+    kind: { kind: 'enum', values: INVOICE_KINDS, required: true },
+    period: { kind: 'text', required: true },
+    description: { kind: 'text' },
+    amount: { kind: 'number', required: true, min: 0 },
+    due_date: { kind: 'date', required: true },
+    notes: { kind: 'text' },
+  };
+  const checkPeriod = (p) => {
+    if (p !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(p)) throw new HttpError(400, 'period must be a month (YYYY-MM)');
+  };
+
+  app.post('/api/invoices', (req, res) => {
+    const data = validate(db, { fields: invoiceFields }, req.body || {});
+    checkPeriod(data.period);
+    const cols = Object.keys(data);
+    const info = db.prepare(`INSERT INTO invoices (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`)
+      .run(...cols.map((c) => data[c]));
+    res.status(201).json(invoiceById(info.lastInsertRowid));
+  });
+
+  app.put('/api/invoices/:id', (req, res) => {
+    const inv = invoiceById(req.params.id);
+    if (!inv) throw new HttpError(404, 'Not found');
+    const { lease_id, ...editable } = invoiceFields; // the tenancy of an invoice cannot be changed
+    const data = validate(db, { fields: editable }, req.body || {}, { partial: true });
+    checkPeriod(data.period);
+    if (data.amount !== undefined && data.amount < inv.paid - 0.005) {
+      throw new HttpError(400, `Amount cannot be less than what has already been paid (${inv.paid})`);
+    }
+    const cols = Object.keys(data);
+    if (cols.length) db.prepare(`UPDATE invoices SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`).run(...cols.map((c) => data[c]), inv.id);
+    res.json(invoiceById(inv.id));
+  });
+
+  app.delete('/api/invoices/:id', (req, res) => {
+    const inv = invoiceById(req.params.id);
+    if (!inv) throw new HttpError(404, 'Not found');
+    if (inv.paid > 0) throw new HttpError(409, 'This invoice has payments. Delete the payments first.');
+    db.prepare('DELETE FROM invoices WHERE id = ?').run(inv.id);
+    res.status(204).end();
+  });
+
+  app.post('/api/invoices/generate', (req, res) => {
+    const period = String(req.body?.period || clock().slice(0, 7));
+    checkPeriod(period);
+    res.json(tx(db, () => billing.generateRentInvoices(db, period)));
+  });
+
+  app.post('/api/invoices/:id/payments', (req, res) => {
+    const inv = invoiceById(req.params.id);
+    if (!inv) throw new HttpError(404, 'Not found');
+    const data = validate(db, {
+      fields: {
+        amount: { kind: 'number', required: true, min: 0.01 },
+        paid_on: { kind: 'date', required: true },
+        method: { kind: 'enum', values: PAYMENT_METHODS, required: true },
+        reference: { kind: 'text' },
+        notes: { kind: 'text' },
+      },
+    }, req.body || {});
+    if (data.amount > inv.balance + 0.005) {
+      throw new HttpError(400, `Amount is more than the balance due (${inv.balance}). Record the extra on the next invoice instead.`);
+    }
+    if (data.reference && data.method === 'M-Pesa') data.reference = data.reference.toUpperCase();
+    if (data.reference && db.prepare('SELECT 1 FROM payments WHERE reference = ? AND method = ?').get(data.reference, data.method)) {
+      throw new HttpError(409, `A ${data.method} payment with reference ${data.reference} has already been recorded`);
+    }
+    db.prepare('INSERT INTO payments (invoice_id, amount, paid_on, method, reference, notes, recorded_by) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(inv.id, data.amount, data.paid_on, data.method, data.reference ?? null, data.notes ?? null, req.user.id);
+    res.status(201).json(invoiceById(inv.id));
+  });
+
+  app.delete('/api/payments/:id', adminOnly, (req, res) => {
+    const info = db.prepare('DELETE FROM payments WHERE id = ?').run(req.params.id);
+    if (!info.changes) throw new HttpError(404, 'Not found');
+    res.status(204).end();
+  });
+
+  // ---------- Arrears & SMS ----------
+  app.get('/api/arrears', (req, res) => res.json(billing.arrears(db, clock())));
+
+  const smsLimit = rateLimiter({ max: 300, windowMs: 60 * 60_000, message: 'Too many SMS sent in the last hour. Try again later.' });
+  const send = async (req, msg) => {
+    smsLimit.check(req);
+    smsLimit.hit(req);
+    return billing.sendSms(db, msg, smsTransport);
+  };
+
+  app.post('/api/invoices/:id/remind', async (req, res) => {
+    const inv = invoiceById(req.params.id);
+    if (!inv) throw new HttpError(404, 'Not found');
+    if (inv.balance <= 0) throw new HttpError(400, 'This invoice is already paid');
+    res.json(await send(req, { customerId: inv.customer_id, invoiceId: inv.id, kind: 'invoice',
+      to: inv.customer_phone, message: billing.invoiceMessage(db, inv, clock()) }));
+  });
+
+  app.post('/api/arrears/:customerId/remind', async (req, res) => {
+    const t = billing.arrears(db, clock()).tenants.find((x) => x.customer_id === Number(req.params.customerId));
+    if (!t) throw new HttpError(400, 'This tenant has no overdue balance');
+    res.json(await send(req, { customerId: t.customer_id, kind: 'arrears', to: t.customer_phone,
+      message: billing.arrearsMessage(db, t.customer_name, t.total) }));
+  });
+
+  app.post('/api/arrears/remind-all', async (req, res) => {
+    const out = { Sent: 0, Logged: 0, Failed: 0 };
+    for (const t of billing.arrears(db, clock()).tenants) {
+      const r = await send(req, { customerId: t.customer_id, kind: 'arrears', to: t.customer_phone,
+        message: billing.arrearsMessage(db, t.customer_name, t.total) });
+      out[r.status]++;
+    }
+    res.json(out);
+  });
+
+  app.get('/api/messages', (req, res) => {
+    const where = [];
+    const params = [];
+    if (req.query.q) { where.push('(m.to_phone LIKE ? OR m.message LIKE ? OR c.name LIKE ?)'); params.push(...Array(3).fill(`%${req.query.q}%`)); }
+    if (req.query.status) { where.push('m.status = ?'); params.push(String(req.query.status)); }
+    res.json(db.prepare(`SELECT m.*, c.name AS customer_name FROM sms_messages m LEFT JOIN customers c ON c.id = m.customer_id
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY m.id DESC LIMIT 500`).all(...params));
+  });
 
   app.post('/api/leads/:id/convert', (req, res) => {
     const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(req.params.id);
@@ -533,11 +783,23 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir } = 
         tenants: one("SELECT COUNT(DISTINCT customer_id) n FROM leases WHERE status = 'Active'").n,
         monthly_income: one("SELECT COALESCE(SUM(monthly_rent),0) n FROM leases WHERE status = 'Active'").n,
         open_leads: one("SELECT COUNT(*) n FROM leads WHERE status NOT IN ('Converted','Lost')").n,
+        ...(() => {
+          const today = clock();
+          const month = today.slice(0, 7);
+          const inv = billing.invoiceSelect(today);
+          return {
+            invoiced_this_month: db.prepare(`SELECT COALESCE(SUM(amount),0) n FROM (${inv}) x WHERE period = ?`).get(month).n,
+            collected_this_month: db.prepare('SELECT COALESCE(SUM(amount),0) n FROM payments WHERE substr(paid_on,1,7) = ?').get(month).n,
+            arrears: db.prepare(`SELECT COALESCE(SUM(balance),0) n FROM (${inv}) x WHERE status = 'Overdue'`).get().n,
+            tenants_in_arrears: db.prepare(`SELECT COUNT(DISTINCT customer_id) n FROM (${inv}) x WHERE status = 'Overdue'`).get().n,
+          };
+        })(),
       },
       by_type: db.prepare('SELECT type, COUNT(*) count FROM properties GROUP BY type').all()
         .sort((a, b) => PROPERTY_TYPES.indexOf(a.type) - PROPERTY_TYPES.indexOf(b.type)),
       by_status: db.prepare('SELECT status, COUNT(*) count FROM properties GROUP BY status').all(),
       recent_properties: db.prepare(`${RESOURCES.properties.select} ORDER BY p.id DESC LIMIT 5`).all(),
+      top_arrears: billing.arrears(db, clock()).tenants.slice(0, 5),
     });
   });
 
@@ -551,9 +813,15 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir } = 
     // Expected rent: a lease counts for every month it is in force (Active, or Ended in the past).
     const leases = db.prepare(`SELECT r.monthly_rent, r.start_date, r.end_date, p.type FROM leases r
       JOIN properties p ON p.id = r.property_id WHERE r.status IN ('Active','Ended')`).all();
+    const invoicedBy = Object.fromEntries(db.prepare(`SELECT period, SUM(amount) t FROM invoices
+      WHERE period BETWEEN ? AND ? GROUP BY period`).all(months[0] || '', months.at(-1) || '').map((r) => [r.period, r.t]));
+    const collectedBy = Object.fromEntries(db.prepare(`SELECT substr(paid_on,1,7) m, SUM(amount) t FROM payments
+      WHERE paid_on BETWEEN ? AND ? GROUP BY m`).all(`${months[0] || ''}-01`, `${months.at(-1) || ''}-31`).map((r) => [r.m, r.t]));
     const monthly = months.map((month) => ({
       month,
       rent: leases.filter((l) => leaseCoversMonth(l, month)).reduce((s, l) => s + l.monthly_rent, 0),
+      invoiced: invoicedBy[month] || 0,
+      collected: collectedBy[month] || 0,
     }));
     const byType = new Map();
     for (const l of leases) {
@@ -568,6 +836,8 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir } = 
     res.json({
       from, to, months_capped: months.length === 60,
       total_rent: monthly.reduce((s, m) => s + m.rent, 0),
+      total_invoiced: monthly.reduce((s, m) => s + m.invoiced, 0),
+      total_collected: monthly.reduce((s, m) => s + m.collected, 0),
       monthly,
       by_property_type: [...byType.values()].sort((a, b) => b.total - a.total),
       occupancy_by_type: db.prepare(`SELECT type, COUNT(*) total, SUM(status = 'Rented') rented
@@ -579,19 +849,24 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir } = 
   });
 
   // ---------- Settings ----------
-  app.get('/api/settings', (req, res) => res.json(settingsObj()));
+  const settingsResponse = () => ({ ...settingsObj(), sms_configured: !!billing.smsConfig() });
+  app.get('/api/settings', (req, res) => res.json(settingsResponse()));
 
   app.put('/api/settings', adminOnly, (req, res) => {
-    const allowed = ['company_name', 'currency'];
+    const allowed = ['company_name', 'currency', 'rent_due_day', 'auto_invoice', 'auto_reminders', 'reminder_days_before'];
+    const intIn = (v, lo, hi) => /^\d+$/.test(v) && Number(v) >= lo && Number(v) <= hi;
     const up = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     for (const k of allowed) {
       if (req.body?.[k] === undefined) continue;
       const v = String(req.body[k]).trim();
       if (k === 'currency' && !/^[A-Z]{3}$/.test(v)) throw new HttpError(400, 'currency must be a 3-letter code, e.g. KES or USD');
       if (k === 'company_name' && (!v || v.length > 100)) throw new HttpError(400, 'company_name must be 1-100 characters');
+      if (k === 'rent_due_day' && !intIn(v, 1, 28)) throw new HttpError(400, 'rent_due_day must be between 1 and 28');
+      if (k === 'reminder_days_before' && !intIn(v, 0, 14)) throw new HttpError(400, 'reminder_days_before must be between 0 and 14');
+      if ((k === 'auto_invoice' || k === 'auto_reminders') && !['on', 'off'].includes(v)) throw new HttpError(400, `${k} must be on or off`);
       up.run(k, v);
     }
-    res.json(settingsObj());
+    res.json(settingsResponse());
   });
 
   app.use((req, res) => res.status(404).json({ error: 'Not found' }));
@@ -603,6 +878,9 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir } = 
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON' });
     if (err.type === 'entity.too.large') return res.status(413).json({ error: 'File is too large (max 5 MB)' });
     if (/CHECK constraint/i.test(err.message || '')) return res.status(400).json({ error: 'Invalid data' });
+    if (/UNIQUE constraint failed: buildings/i.test(err.message || '')) return res.status(409).json({ error: 'A building with that name already exists' });
+    if (/UNIQUE constraint failed: properties/i.test(err.message || '')) return res.status(409).json({ error: 'That unit number already exists in this building' });
+    if (/UNIQUE constraint failed: invoices/i.test(err.message || '')) return res.status(409).json({ error: 'This tenancy already has a rent invoice for that month' });
     console.error(err);
     res.status(500).json({ error: 'Something went wrong' });
   });
