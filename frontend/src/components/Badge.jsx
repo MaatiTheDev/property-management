@@ -8,6 +8,8 @@ const MAP = {
   Pending: 'yellow', Active: 'green', Ended: 'gray', Cancelled: 'red',
   Paid: 'green', 'Partially Paid': 'yellow', Unpaid: 'blue', Overdue: 'red',
   Sent: 'green', Logged: 'gray', Failed: 'red',
+  Open: 'blue', 'In Progress': 'yellow', Resolved: 'green', Urgent: 'red', Normal: 'blue', Low: 'gray',
+  Disabled: 'gray', None: 'gray',
   admin: 'blue', agent: 'gray',
 };
 

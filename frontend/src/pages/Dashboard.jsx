@@ -8,6 +8,8 @@ import StatCard, { StatGrid } from '../components/StatCard';
 import { BarChart, DonutChart } from '../components/Charts';
 import Badge from '../components/Badge';
 import { ErrorText, Loading } from '../components/PageTitle';
+import { CategoryTag } from '../components/MaintenanceTimeline';
+import { unitLabel } from '../lib/format';
 
 export default function Dashboard() {
   const { money } = useAuth();
@@ -87,6 +89,29 @@ export default function Dashboard() {
         ) : <p className="py-7 text-center text-slate-500">No overdue rent. Everyone is up to date.</p>}
       </section>
       </div>
+
+      <section className="panel mt-5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">Open Maintenance
+            <span className="ml-2 text-sm font-normal text-slate-500">{d.maintenance.open} open{d.maintenance.urgent ? `, ${d.maintenance.urgent} urgent` : ''}</span>
+          </h2>
+          <Link to="/admin/maintenance" className="btn btn-ghost btn-sm">View all</Link>
+        </div>
+        {d.maintenance.recent.length ? (
+          <ul className="divide-y divide-slate-100">
+            {d.maintenance.recent.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2"><CategoryTag category={m.category} label={m.category_label} />
+                    <span className="font-semibold">{m.title}</span></div>
+                  <div className="text-xs text-slate-500">{m.code} &middot; {unitLabel(m)} &middot; {m.customer_name}</div>
+                </div>
+                <div className="flex gap-1.5"><Badge value={m.priority} /><Badge value={m.status} /></div>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="py-5 text-center text-slate-500">No open maintenance requests.</p>}
+      </section>
     </>
   );
 }

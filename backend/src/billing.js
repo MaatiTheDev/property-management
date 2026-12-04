@@ -120,14 +120,15 @@ function smsConfig() {
 /**
  * Send one SMS and record it in sms_messages.
  * Without Africa's Talking credentials the message is only recorded (status "Logged").
+ * `logMessage` (optional) is what gets stored instead of `message`, e.g. with a password masked.
  * `transport` can be injected in tests.
  */
-async function sendSms(db, { customerId = null, invoiceId = null, kind, to, message }, transport = africasTalking) {
+async function sendSms(db, { customerId = null, invoiceId = null, kind, to, message, logMessage }, transport = africasTalking) {
   const phone = normalizePhone(to);
   const log = db.prepare(`INSERT INTO sms_messages (customer_id, invoice_id, kind, to_phone, message, status, detail)
                           VALUES (?, ?, ?, ?, ?, ?, ?)`);
   if (!phone) {
-    log.run(customerId, invoiceId, kind, String(to || '-'), message, 'Failed', 'Missing or invalid phone number');
+    log.run(customerId, invoiceId, kind, String(to || '-'), logMessage ?? message, 'Failed', 'Missing or invalid phone number');
     return { status: 'Failed', detail: 'Missing or invalid phone number' };
   }
   const cfg = smsConfig();
@@ -141,7 +142,7 @@ async function sendSms(db, { customerId = null, invoiceId = null, kind, to, mess
       detail = e.message;
     }
   }
-  log.run(customerId, invoiceId, kind, phone, message, status, detail);
+  log.run(customerId, invoiceId, kind, phone, logMessage ?? message, status, detail);
   return { status, detail };
 }
 

@@ -16,3 +16,6 @@ export const opts = (list) => list.map((v) => [v, v]);
 export const INVOICE_KINDS = ['Rent', 'Water', 'Electricity', 'Service Charge', 'Repair', 'Other'];
 export const INVOICE_STATUSES = ['Unpaid', 'Partially Paid', 'Overdue', 'Paid'];
 export const PAYMENT_METHODS = ['M-Pesa', 'Cash', 'Bank', 'Cheque', 'Other'];
+export const MAINTENANCE_CATEGORIES = ['Water', 'Electricity', 'Plumbing', 'Other'];
+export const MAINTENANCE_PRIORITIES = ['Low', 'Normal', 'Urgent'];
+export const MAINTENANCE_STATUSES = ['Open', 'In Progress', 'Resolved', 'Cancelled'];

@@ -46,7 +46,8 @@ export default function Landing() {
           <nav className="flex items-center gap-2 text-sm font-semibold text-white">
             <a href="#properties" className="hidden rounded-lg px-3 py-2 hover:bg-white/10 sm:block">Properties</a>
             <a href="#contact" className="hidden rounded-lg px-3 py-2 hover:bg-white/10 sm:block">Contact</a>
-            <Link to="/login" className="btn border-white/40 text-white hover:bg-white/10">Staff Login</Link>
+            <Link to="/tenant/login" className="btn bg-white text-navy-900 hover:bg-blue-50">Tenant Login</Link>
+            <Link to="/login" className="btn border-white/40 text-white hover:bg-white/10">Staff</Link>
           </nav>
         </div>
       </header>

@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', 'data', 'property.db');
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const PROPERTY_TYPES = ['Bedsitter', 'One Bedroom', 'Two Bedroom', 'Three Bedroom', 'Shop', 'Office', 'Mansion'];
 const PROPERTY_STATUSES = ['Available', 'Reserved', 'Rented'];
@@ -14,6 +14,9 @@ const LEAD_STATUSES = ['New', 'Contacted', 'Qualified', 'Converted', 'Lost'];
 const LEASE_STATUSES = ['Pending', 'Active', 'Ended', 'Cancelled'];
 const INVOICE_KINDS = ['Rent', 'Water', 'Electricity', 'Service Charge', 'Repair', 'Other'];
 const PAYMENT_METHODS = ['M-Pesa', 'Cash', 'Bank', 'Cheque', 'Other'];
+const MAINTENANCE_CATEGORIES = ['Water', 'Electricity', 'Plumbing', 'Other'];
+const MAINTENANCE_PRIORITIES = ['Low', 'Normal', 'Urgent'];
+const MAINTENANCE_STATUSES = ['Open', 'In Progress', 'Resolved', 'Cancelled'];
 
 const list = (arr) => arr.map((v) => `'${v}'`).join(',');
 
@@ -162,6 +165,56 @@ function migrate(db) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    -- Tenant portal logins. Kept apart from staff users so a tenant token can never reach staff APIs.
+    CREATE TABLE IF NOT EXISTS tenant_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL UNIQUE REFERENCES customers(id) ON DELETE CASCADE,
+      login TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      must_change_password INTEGER NOT NULL DEFAULT 1,
+      active INTEGER NOT NULL DEFAULT 1,
+      last_login_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS tenant_sessions (
+      token TEXT PRIMARY KEY,
+      account_id INTEGER NOT NULL REFERENCES tenant_accounts(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS maintenance_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+      property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE RESTRICT,
+      lease_id INTEGER REFERENCES leases(id) ON DELETE SET NULL,
+      category TEXT NOT NULL CHECK (category IN (${list(MAINTENANCE_CATEGORIES)})),
+      other_category TEXT,
+      title TEXT NOT NULL,
+      description TEXT,
+      priority TEXT NOT NULL DEFAULT 'Normal' CHECK (priority IN (${list(MAINTENANCE_PRIORITIES)})),
+      status TEXT NOT NULL DEFAULT 'Open' CHECK (status IN (${list(MAINTENANCE_STATUSES)})),
+      assigned_to TEXT,
+      cost REAL CHECK (cost >= 0),
+      invoice_id INTEGER REFERENCES invoices(id) ON DELETE SET NULL,
+      reported_by TEXT NOT NULL DEFAULT 'staff' CHECK (reported_by IN ('tenant','staff')),
+      resolved_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      CHECK (category != 'Other' OR (other_category IS NOT NULL AND trim(other_category) != ''))
+    );
+
+    -- Timeline of comments and status changes on a maintenance request.
+    CREATE TABLE IF NOT EXISTS maintenance_updates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id INTEGER NOT NULL REFERENCES maintenance_requests(id) ON DELETE CASCADE,
+      author_type TEXT NOT NULL CHECK (author_type IN ('tenant','staff','system')),
+      author_name TEXT,
+      message TEXT,
+      status TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS settings (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -174,6 +227,10 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_invoices_due ON invoices(due_date);
     CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id);
     CREATE INDEX IF NOT EXISTS idx_sms_invoice ON sms_messages(invoice_id, kind);
+    CREATE INDEX IF NOT EXISTS idx_maint_customer ON maintenance_requests(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_maint_property ON maintenance_requests(property_id);
+    CREATE INDEX IF NOT EXISTS idx_maint_status ON maintenance_requests(status);
+    CREATE INDEX IF NOT EXISTS idx_maint_updates ON maintenance_updates(request_id);
     -- one rent invoice per tenancy per month; other charges are unlimited
     CREATE UNIQUE INDEX IF NOT EXISTS uq_invoices_rent_period ON invoices(lease_id, period) WHERE kind = 'Rent';
   `);
@@ -229,5 +286,5 @@ function tx(db, fn) {
 module.exports = {
   open, hashPassword, verifyPassword, tx, DB_PATH,
   PROPERTY_TYPES, PROPERTY_STATUSES, CUSTOMER_TYPES, LEAD_SOURCES, LEAD_STATUSES, LEASE_STATUSES,
-  INVOICE_KINDS, PAYMENT_METHODS,
+  INVOICE_KINDS, PAYMENT_METHODS, MAINTENANCE_CATEGORIES, MAINTENANCE_PRIORITIES, MAINTENANCE_STATUSES,
 };

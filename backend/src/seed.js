@@ -3,6 +3,9 @@ const { open, hashPassword, tx, DB_PATH } = require('./db');
 const { syncPropertyStatus } = require('./app');
 const billing = require('./billing');
 
+// Demo tenant portal login (sample data only).
+const DEMO_TENANT = { login: '0712 000 101', password: 'tenant12345' };
+
 const DEFAULT_ADMIN = {
   name: 'Administrator',
   email: process.env.ADMIN_EMAIL || 'admin@example.com',
@@ -112,6 +115,33 @@ function seedSampleData(db, today = billing.todayStr()) {
       });
     }
 
+    // ---- Maintenance requests: [unit, tenant, category, other, title, description, priority, status, assigned, cost, days ago, updates]
+    const leaseOf = db.prepare("SELECT id FROM leases WHERE property_id = ? AND customer_id = ? AND status = 'Active'");
+    const MR = db.prepare(`INSERT INTO maintenance_requests (customer_id, property_id, lease_id, category, other_category, title, description,
+      priority, status, assigned_to, cost, reported_by, resolved_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const MU = db.prepare('INSERT INTO maintenance_updates (request_id, author_type, author_name, message, status, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+    const ts = (daysAgo, hour = 9) => `${billing.addDays(today, -daysAgo)} ${String(hour).padStart(2, '0')}:00:00`;
+    for (const [u, c, cat, other, title, desc, prio, status, assigned, cost, ago, updates] of [
+      ['A1', 'alice', 'Plumbing', null, 'Kitchen sink is leaking', 'Water drips from the pipe under the kitchen sink and the cabinet floor is wet.', 'Normal', 'In Progress', 'John (plumber) 0733 000 111', null, 2,
+        [['staff', 'Administrator', 'Plumber will come tomorrow morning', 'In Progress', 1]]],
+      ['A2', 'brian', 'Electricity', null, 'No power in the bedroom sockets', 'The sockets in the bedroom stopped working. Lights are fine.', 'Urgent', 'Open', null, null, 0, []],
+      ['K1', 'faith', 'Water', null, 'Low water pressure in the shower', 'Very low pressure in the mornings for the last week.', 'Low', 'Resolved', 'Caretaker', 1500, 12,
+        [['staff', 'Administrator', 'Cleaned the shower head and checked the tank valve', 'Resolved', 10]]],
+      ['A4', 'carol', 'Other', 'Door lock', 'Front door lock is stiff', 'The key is hard to turn and sometimes gets stuck.', 'Normal', 'Open', null, null, 1, []],
+      ['shop1', 'hellen', 'Electricity', null, 'Shop sign lights flickering', null, 'Low', 'Cancelled', null, null, 20,
+        [['tenant', 'Hellen Atieno', 'Cancelled by tenant - fixed it ourselves', 'Cancelled', 19]]],
+    ]) {
+      const lease = leaseOf.get(ids[u], cust[c]);
+      const id = MR.run(cust[c], ids[u], lease?.id ?? null, cat, other, title, desc, prio, status, assigned, cost, 'tenant',
+        status === 'Resolved' ? billing.addDays(today, -(updates.at(-1)?.[4] ?? 0)) : null, ts(ago), ts(updates.at(-1)?.[4] ?? ago, 14)).lastInsertRowid;
+      MU.run(id, 'tenant', db.prepare('SELECT name FROM customers WHERE id = ?').get(cust[c]).name, 'Request submitted', 'Open', ts(ago));
+      for (const [type, name, msg, st, d] of updates) MU.run(id, type, name, msg, st, ts(d, 14));
+    }
+
+    // ---- Demo tenant portal account for Alice
+    db.prepare('INSERT INTO tenant_accounts (customer_id, login, password_hash, must_change_password) VALUES (?, ?, ?, 0)')
+      .run(cust.alice, billing.normalizePhone(DEMO_TENANT.login), hashPassword(DEMO_TENANT.password));
+
     // ---- Leads
     const LD = db.prepare('INSERT INTO leads (name, email, phone, source, property_id, status, notes) VALUES (?, ?, ?, ?, ?, ?, ?)');
     [
@@ -133,7 +163,8 @@ if (require.main === module) {
   const admin = ensureAdmin(db);
   const seeded = seedSampleData(db);
   console.log(seeded ? 'Sample data inserted.' : 'Data already present; nothing inserted.');
+  if (seeded) console.log(`Demo tenant login (Alice): ${DEMO_TENANT.login} / ${DEMO_TENANT.password}`);
   if (admin) console.log(`Admin login: ${admin.email} / ${admin.password}`);
 }
 
-module.exports = { ensureAdmin, seedSampleData, monthsAgo };
+module.exports = { ensureAdmin, seedSampleData, monthsAgo, DEMO_TENANT };

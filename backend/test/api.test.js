@@ -273,7 +273,8 @@ test('an existing v2 database is upgraded in place without losing data', () => {
   const row = upgraded.prepare('SELECT * FROM properties').get();
   assert.equal(row.title, 'Old Flat');
   assert.ok('building_id' in row && 'unit_number' in row);
-  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 3);
+  assert.equal(upgraded.prepare('PRAGMA user_version').get().user_version, 4);
+  assert.ok(upgraded.prepare("SELECT 1 FROM sqlite_master WHERE name = 'maintenance_requests'").get());
   assert.deepEqual(fs.readdirSync(uploadDir).filter((f) => f.includes('backup')), [], 'v2 must not be moved aside');
   upgraded.close();
 });

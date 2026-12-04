@@ -7,7 +7,7 @@ import PageTitle, { ErrorText, Loading } from './PageTitle';
 /**
  * Generic list + add/edit/delete page.
  * cfg: { title, singular, addLabel, resource, nameOf, filters, columns, form: async (row) => fields, rowActions,
- *        description, readOnly, canDelete?(row), headerActions?(reload) }
+ *        description, readOnly, canEdit?(row), canDelete?(row), headerActions?(reload) }
  * filters: [{ name, label, options: ['A', 'B'] or [['value', 'Label'], ...] }]
  * rowActions: [{ label, show?(row), onClick(row, reload) }]
  */
@@ -119,7 +119,7 @@ export default function ResourcePage({ cfg, openAdd = false, initialFilters }) {
                           {(cfg.rowActions || []).filter((a) => !a.show || a.show(r)).map((a) => (
                             <button key={a.label} className="btn btn-ghost btn-sm" onClick={() => a.onClick(r, load)}>{a.label}</button>
                           ))}
-                          {!cfg.readOnly && <button className="btn btn-ghost btn-sm" onClick={() => openForm(r)}>Edit</button>}
+                          {!cfg.readOnly && (!cfg.canEdit || cfg.canEdit(r)) && <button className="btn btn-ghost btn-sm" onClick={() => openForm(r)}>Edit</button>}
                           {!cfg.readOnly && (!cfg.canDelete || cfg.canDelete(r)) && (
                             <button className="btn btn-danger btn-sm" onClick={() => setDeleting(r)}>Delete</button>
                           )}

@@ -12,6 +12,8 @@ import Buildings from './pages/Buildings';
 import Invoices from './pages/Invoices';
 import Arrears from './pages/Arrears';
 import Messages from './pages/Messages';
+import Maintenance from './pages/Maintenance';
+import TenantApp from './pages/tenant/TenantApp';
 import Reports from './pages/Reports';
 import Settings from './pages/Settings';
 
@@ -42,10 +44,12 @@ export default function App() {
         <Route path="invoices" element={<Invoices />} />
         <Route path="arrears" element={<Arrears />} />
         <Route path="messages" element={<Messages />} />
+        <Route path="maintenance" element={<Maintenance />} />
         <Route path="reports" element={<Reports />} />
         <Route path="settings" element={<Settings />} />
         <Route path="*" element={<Navigate to="/admin" replace />} />
       </Route>
+      <Route path="tenant/*" element={<TenantApp />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

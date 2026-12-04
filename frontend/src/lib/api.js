@@ -1,40 +1,49 @@
 export const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:4000/api').replace(/\/$/, '');
 
-const TOKEN_KEY = 'pms_token';
+/**
+ * An API client with its own stored token. Staff and tenants use separate clients
+ * (and separate tokens), so signing in to one never affects the other.
+ */
+function makeClient({ tokenKey, loginPath }) {
+  const tokenStore = {
+    get() { try { return localStorage.getItem(tokenKey); } catch { return null; } },
+    set(t) { try { localStorage.setItem(tokenKey, t); } catch { /* ignore */ } },
+    clear() { try { localStorage.removeItem(tokenKey); } catch { /* ignore */ } },
+  };
+  let onUnauthorized = () => {};
 
-export const tokenStore = {
-  get() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } },
-  set(t) { try { localStorage.setItem(TOKEN_KEY, t); } catch { /* ignore */ } },
-  clear() { try { localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } },
-};
-
-let onUnauthorized = () => {};
-export function setUnauthorizedHandler(fn) { onUnauthorized = fn; }
-
-export async function api(path, { method = 'GET', body } = {}) {
-  const token = tokenStore.get();
-  let res;
-  try {
-    res = await fetch(`${API_URL}${path}`, {
-      method,
-      headers: {
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-  } catch {
-    throw new Error(`Cannot reach the server at ${API_URL}. Is the backend running?`);
+  async function api(path, { method = 'GET', body } = {}) {
+    const token = tokenStore.get();
+    let res;
+    try {
+      res = await fetch(`${API_URL}${path}`, {
+        method,
+        headers: {
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      throw new Error(`Cannot reach the server at ${API_URL}. Is the backend running?`);
+    }
+    if (res.status === 401 && path !== loginPath) {
+      onUnauthorized();
+      throw new Error('Your session has expired. Please log in again.');
+    }
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
   }
-  if (res.status === 401 && path !== '/auth/login') {
-    onUnauthorized();
-    throw new Error('Your session has expired. Please log in again.');
-  }
-  if (res.status === 204) return null;
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-  return data;
+
+  return { api, tokenStore, setUnauthorizedHandler: (fn) => { onUnauthorized = fn; } };
 }
+
+const staff = makeClient({ tokenKey: 'pms_token', loginPath: '/auth/login' });
+export const { api, tokenStore, setUnauthorizedHandler } = staff;
+
+export const tenantClient = makeClient({ tokenKey: 'pms_tenant_token', loginPath: '/tenant/login' });
 
 /** Base URL for files served by the backend (e.g. property photos). */
 export const ASSET_URL = API_URL.replace(/\/api$/, '');

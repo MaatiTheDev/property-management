@@ -8,16 +8,12 @@ const {
   INVOICE_KINDS, PAYMENT_METHODS,
 } = require('./db');
 const billing = require('./billing');
+const { HttpError, validate, rateLimiter } = require('./http');
+const maintenance = require('./maintenance');
+const portal = require('./portal');
 
 const SESSION_DAYS = 7;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
 
 /**
  * Field definitions drive validation for each CRUD resource.
@@ -80,8 +76,10 @@ const RESOURCES = {
       notes: { kind: 'text' },
     },
     select: `SELECT c.*, printf('C%03d', c.id) AS code,
-               (SELECT COUNT(*) FROM leases l WHERE l.customer_id = c.id AND l.status = 'Active') AS active_leases
-             FROM customers c`,
+               (SELECT COUNT(*) FROM leases l WHERE l.customer_id = c.id AND l.status = 'Active') AS active_leases,
+               ta.login AS portal_login, ta.last_login_at AS portal_last_login,
+               CASE WHEN ta.id IS NULL THEN 'None' WHEN ta.active THEN 'Active' ELSE 'Disabled' END AS portal_status
+             FROM customers c LEFT JOIN tenant_accounts ta ON ta.customer_id = c.id`,
     alias: 'c',
   },
   leads: {
@@ -128,53 +126,6 @@ const RESOURCES = {
 
 // Prices are deliberately not exposed publicly; visitors enquire instead.
 const PUBLIC_PROPERTY_COLUMNS = `id, printf('P%03d', id) AS code, title, type, location, status, photo`;
-
-function validate(db, def, body, { partial = false } = {}) {
-  const out = {};
-  for (const [name, f] of Object.entries(def.fields)) {
-    if (!(name in body)) {
-      if (f.required && !partial) throw new HttpError(400, `${name} is required`);
-      continue;
-    }
-    let v = body[name];
-    if (v === '' || v === undefined) v = null;
-    if (v === null) {
-      if (f.required) throw new HttpError(400, `${name} is required`);
-      out[name] = null;
-      continue;
-    }
-    switch (f.kind) {
-      case 'text':
-        v = String(v).trim();
-        if (f.required && !v) throw new HttpError(400, `${name} is required`);
-        if (v.length > 5000) throw new HttpError(400, `${name} is too long`);
-        break;
-      case 'email':
-        v = String(v).trim();
-        if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) throw new HttpError(400, `${name} must be a valid email`);
-        break;
-      case 'number':
-      case 'int':
-      case 'ref':
-        v = Number(v);
-        if (!Number.isFinite(v)) throw new HttpError(400, `${name} must be a number`);
-        if ((f.kind === 'int' || f.kind === 'ref') && !Number.isInteger(v)) throw new HttpError(400, `${name} must be a whole number`);
-        if (f.min !== undefined && v < f.min) throw new HttpError(400, `${name} must be at least ${f.min}`);
-        if (f.kind === 'ref' && !db.prepare(`SELECT 1 FROM ${f.table} WHERE id = ?`).get(v)) {
-          throw new HttpError(400, `${name} refers to a record that does not exist`);
-        }
-        break;
-      case 'enum':
-        if (!f.values.includes(v)) throw new HttpError(400, `${name} must be one of: ${f.values.join(', ')}`);
-        break;
-      case 'date':
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new HttpError(400, `${name} must be a date (YYYY-MM-DD)`);
-        break;
-    }
-    out[name] = v;
-  }
-  return out;
-}
 
 /** Derive a property's status from its leases. Called whenever leases change. */
 function syncPropertyStatus(db, propertyId) {
@@ -312,6 +263,8 @@ function crudRouter(db, key, { uploadDir, clock }) {
         throw new HttpError(409, {
           buildings: 'This building still has units. Delete or move them first.',
           leases: 'This rental has invoices. Delete its invoices first, or mark the rental as Ended instead.',
+          customers: 'This tenant has rentals or maintenance requests. Delete those first.',
+          properties: 'This property has rentals or maintenance requests. Delete those first.',
         }[key] || 'This record has rentals linked to it. Delete those first.');
       }
       throw e;
@@ -334,25 +287,6 @@ function detectImage(buf) {
 function removePhoto(uploadDir, name) {
   if (!/^[a-f0-9]{32}\.(jpg|png|webp)$/.test(name || '')) return;
   try { fs.rmSync(path.join(uploadDir, name), { force: true }); } catch (e) { console.error('Could not remove photo:', e.message); }
-}
-
-/** Simple fixed-window rate limiter keyed by IP: check() rejects when over the limit, hit() records an attempt. */
-function rateLimiter({ max, windowMs, message }) {
-  const hits = new Map();
-  const current = (req) => {
-    const now = Date.now();
-    let rec = hits.get(req.ip);
-    if (!rec || now > rec.reset) {
-      rec = { count: 0, reset: now + windowMs };
-      hits.set(req.ip, rec);
-      if (hits.size > 10_000) for (const [k, v] of hits) if (now > v.reset) hits.delete(k);
-    }
-    return rec;
-  };
-  return {
-    check(req) { if (current(req).count >= max) throw new HttpError(429, message); },
-    hit(req) { current(req).count++; },
-  };
 }
 
 /** Month keys ("YYYY-MM") from `from` to `to`, capped to keep reports bounded. */
@@ -466,6 +400,9 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir, clo
       .run(name, phone || null, email || null, propertyId, message || null);
     res.status(201).json({ ok: true });
   });
+
+  // ---------- Tenant portal (own auth; must come before the staff auth check) ----------
+  app.use('/api/tenant', portal.tenantRouter(db, { clock }));
 
   // ---------- Auth ----------
   const loginLimit = rateLimiter({ max: 10, windowMs: 15 * 60_000, message: 'Too many login attempts. Try again later.' });
@@ -603,6 +540,9 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir, clo
     });
     res.status(201).json({ created, skipped });
   });
+
+  app.use('/api/customers/:id/account', portal.accountRouter(db, { smsTransport }));
+  app.use('/api/maintenance', maintenance.staffRouter(db, { clock, smsTransport, adminOnly }));
 
   for (const key of Object.keys(RESOURCES)) app.use(`/api/${key}`, crudRouter(db, key, { uploadDir, clock }));
 
@@ -800,6 +740,11 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir, clo
       by_status: db.prepare('SELECT status, COUNT(*) count FROM properties GROUP BY status').all(),
       recent_properties: db.prepare(`${RESOURCES.properties.select} ORDER BY p.id DESC LIMIT 5`).all(),
       top_arrears: billing.arrears(db, clock()).tenants.slice(0, 5),
+      maintenance: {
+        open: one("SELECT COUNT(*) n FROM maintenance_requests WHERE status IN ('Open','In Progress')").n,
+        urgent: one("SELECT COUNT(*) n FROM maintenance_requests WHERE status IN ('Open','In Progress') AND priority = 'Urgent'").n,
+        recent: db.prepare(`${maintenance.SELECT} WHERE status IN ('Open','In Progress') ${maintenance.ORDER} LIMIT 5`).all(),
+      },
     });
   });
 
@@ -888,4 +833,4 @@ function createApp(db, { corsOrigins = ['http://localhost:5173'], uploadDir, clo
   return app;
 }
 
-module.exports = { createApp, RESOURCES, syncPropertyStatus, detectImage, monthsBetween };
+module.exports = { createApp, RESOURCES, syncPropertyStatus, detectImage, removePhoto, monthsBetween };
